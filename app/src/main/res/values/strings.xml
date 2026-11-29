@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">City Dashboard</string>
+    <string name="offline_title">No Internet Connection</string>
+    <string name="offline_subtitle">City Dashboard requires a live connection to fetch the latest metrics and reports. Check your network and try again.</string>
+    <string name="offline_retry">Retry</string>
+    <string name="offline_icon_desc">No internet connection</string>
+    <string name="loading_dashboard">Loading City Dashboard…</string>
+    <string name="download_saved_toast">Saved %1$s to Downloads</string>
+    <string name="download_failed_toast">Failed to save %1$s</string>
+    <string name="clipboard_copied_toast">Copied to clipboard</string>
+</resources>
