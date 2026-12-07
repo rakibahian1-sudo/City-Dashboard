@@ -3027,6 +3027,86 @@
         document.addEventListener('change', (e) => {
             if (e.target && e.target.type === 'file' && e.target.closest('#toolsMenuPanel')) setTimeout(closeToolsMenu, 150);
         });
-    </script>
+    
+        // ================= COPY AS PLAIN TEXT (for pasting into Excel) =================
+        // The dashboard is dark with light text. A normal copy also copies those light colors, so in Excel the pasted
+        // text turns white on white and looks empty. Copying as plain text (tab between columns, new line between rows)
+        // pastes correctly into Excel / Google Sheets / WhatsApp.
+        document.addEventListener('copy', function (e) {
+            try {
+                const active = document.activeElement;
+                if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;   // normal copy inside text boxes
+                const sel = window.getSelection();
+                if (!sel || sel.isCollapsed) return;
+                const text = sel.toString()
+                    .replace(/\u00A0/g, ' ')
+                    .split(/\r?\n/)
+                    .map(line => line.replace(/[ ]+$/g, ''))
+                    .join('\n')
+                    .replace(/\n{3,}/g, '\n\n')
+                    .trim();
+                if (!text || !e.clipboardData) return;
+                e.clipboardData.setData('text/plain', text);
+                e.preventDefault();
+            } catch (err) { /* fall back to the normal copy */ }
+        });
+
+        // ================= AUTO UPDATE CHECK (GitHub Pages) =================
+        // When a new version of index.html is published on GitHub, a popup appears here (website and Android app)
+        // and "Update now" loads the newest version. Change APP_BUILD whenever index.html is updated.
+        const APP_BUILD = '2026-11-24-2';
+
+        (function setupUpdateChecker() {
+            if (location.protocol !== 'https:' && location.protocol !== 'http:') return;   // not for a local file
+            let baselineHash = null;
+            let popupShown = false;
+
+            function quickHash(str) {
+                let h = 5381;
+                for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+                return h + ':' + str.length;
+            }
+
+            function showUpdatePopup() {
+                if (popupShown) return;
+                popupShown = true;
+                const bar = document.createElement('div');
+                bar.id = 'updatePopup';
+                bar.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:99999;' +
+                    'max-width:460px;margin:0 auto;background:#0c1220;border:1px solid #2dd4bf;border-radius:14px;padding:12px 14px;' +
+                    'box-shadow:0 10px 30px rgba(0,0,0,.55);display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:#e6edf7;font-size:13px;';
+                bar.innerHTML = '<div style="flex:1;min-width:150px;"><div style="font-weight:700;color:#5eead4;">New update available</div>' +
+                    '<div style="color:#94a3b8;font-size:12px;">Dashboard has a newer version.</div></div>' +
+                    '<button id="updateLaterBtn" style="background:transparent;color:#94a3b8;border:1px solid #2a3a5a;border-radius:10px;padding:7px 12px;font-size:12px;">Later</button>' +
+                    '<button id="updateNowBtn" style="background:#2dd4bf;color:#04201c;border:0;border-radius:10px;padding:7px 14px;font-size:12px;font-weight:700;">Update now</button>';
+                document.body.appendChild(bar);
+                document.getElementById('updateNowBtn').onclick = () => {
+                    location.replace(location.pathname + '?v=' + Date.now());
+                };
+                document.getElementById('updateLaterBtn').onclick = () => {
+                    bar.remove();
+                    setTimeout(() => { popupShown = false; }, 10 * 60 * 1000);   // ask again after 10 minutes
+                };
+            }
+
+            async function checkForUpdate() {
+                try {
+                    const res = await fetch(location.pathname + '?_check=' + Date.now(), { cache: 'no-store' });
+                    if (!res.ok) return;
+                    const text = await res.text();
+                    const m = text.match(/const APP_BUILD = '([^']+)'/);
+                    const remoteBuild = m ? m[1] : null;
+                    const h = quickHash(text);
+                    if (baselineHash === null) baselineHash = h;
+                    if ((remoteBuild && remoteBuild !== APP_BUILD) || h !== baselineHash) showUpdatePopup();
+                } catch (e) { /* offline or blocked: try again next time */ }
+            }
+
+            setTimeout(checkForUpdate, 4000);
+            setInterval(checkForUpdate, 3 * 60 * 1000);
+            document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
+            window.addEventListener('online', checkForUpdate);
+        })();
+</script>
 </body>
 </html>
