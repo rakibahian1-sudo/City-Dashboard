@@ -594,6 +594,7 @@
                             <span>LIVE TID Match Preview & Manual Edit (Matches LIVE TID Only; Ignores OLD TID)</span>
                         </div>
                         <p id="rolloutPreviewSummary" class="text-xs text-slate-300"></p>
+                        <p id="rolloutNewColsNote" class="hidden text-xs text-amber-200"></p>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
                         <button onclick="addManualRolloutPreviewRow()"
@@ -1573,7 +1574,7 @@
                     if (Array.isArray(data.withdrawn)) {
                         withdrawnRows = data.withdrawn;
                     }
-                    mergeHeadersFromRows(liveRows.concat(withdrawnRows));
+                    mergeHeadersFromRows(liveRows.concat(withdrawnRows), true);
                     initialSyncDone = true;
                     const st = data.settings;
                     if (st && Object.keys(st).length > 0) {
@@ -1946,6 +1947,16 @@
             }
 
             box.classList.remove('hidden');
+            const newColsNote = document.getElementById('rolloutNewColsNote');
+            if (newColsNote) {
+                if (rolloutNewColumns.length > 0) {
+                    newColsNote.classList.remove('hidden');
+                    newColsNote.innerHTML = `<i class="fa-solid fa-table-columns mr-1"></i> New column(s) in Excel: <strong>${rolloutNewColumns.map(escHtml).join(', ')}</strong> - will be added next to LIMIT in LIVE`;
+                } else {
+                    newColsNote.classList.add('hidden');
+                    newColsNote.innerHTML = '';
+                }
+            }
             const matchedCount = rolloutPreviewRows.filter(r => findLiveRowByStrictTid(r.tid)).length;
             const missingCount = rolloutPreviewRows.length - matchedCount;
             const missingFieldsCount = rolloutPreviewRows.reduce((acc, r) => {
@@ -2152,6 +2163,7 @@
         }
 
         function clearRolloutPreview() {
+            rolloutNewColumns = [];
             rolloutUnmatchedInfo = [];
             renderRolloutUnmatched();
             rolloutPreviewRows = [];
@@ -2187,6 +2199,8 @@
             const activeIsoInitial = document.getElementById('rolloutPanelDatePicker').value;
 
             const allBuilt = rRows.map(rr => buildPreviewRowFromExcel(rr, activeEngInitial, activeIsoInitial));
+            rolloutNewColumns = detectNewExcelColumns(rRows);
+            allBuilt.forEach((item, i) => { item.extra = extractExtraValues(rRows[i], rolloutNewColumns); });
             const onlyMatchedInLive = allBuilt.filter(item => item.tid && item.matched);
 
             // Excel TIDs that are not in LIVE: tell where they are (WITHDRAWN or not)
@@ -2264,6 +2278,7 @@
                 }
                 setField('QR', it.qr);
                 setField('LIMIT', it.limit);
+                Object.keys(it.extra || {}).forEach(h => setCell(row, h, it.extra[h]));
 
                 const statusText = normalizeCaseText((it.status || '').trim());
                 if (statusText) {
@@ -2288,9 +2303,10 @@
                 return;
             }
 
+            const exportHeaders = insertColumnsAfterLimit(activeHeaders, rolloutNewColumns);
             const clean = outRows.map(o => {
                 const obj = {};
-                activeHeaders.forEach(h => { obj[h.trim()] = getCell(o.row, h); });
+                exportHeaders.forEach(h => { obj[h.trim()] = getCell(o.row, h); });
                 return obj;
             });
             const ws = XLSX.utils.json_to_sheet(clean);
@@ -2322,16 +2338,19 @@
                         rollOutDate: (pr.rollOutDate || '').trim(),
                         rollOutBy: (pr.rollOutBy || '').trim(),
                         qr: (pr.qr || '').trim(),
-                        limit: (pr.limit || '').trim()
+                        limit: (pr.limit || '').trim(),
+                        extra: pr.extra || {}
                     });
                 });
             } else if (fileInput.files && fileInput.files[0]) {
                 const buf = await fileInput.files[0].arrayBuffer();
                 const wb = readWorkbookFromBuffer(buf);
                 const rRows = parseSheetRows(wb);
+                rolloutNewColumns = detectNewExcelColumns(rRows);
                 rRows.forEach(rr => {
                     const pr = buildPreviewRowFromExcel(rr, defaultEng, defaultDateIso);
                     if (!pr.tid || !pr.matched) return;
+                    pr.extra = extractExtraValues(rr, rolloutNewColumns);
                     tidDetailsMap.set(pr.tid, pr);
                 });
             } else {
@@ -2357,6 +2376,11 @@
             }
 
             let updatedCount = 0;
+
+            // New columns from the Excel are added to LIVE right after LIMIT
+            if (rolloutNewColumns.length > 0) {
+                activeHeaders = insertColumnsAfterLimit(activeHeaders, rolloutNewColumns);
+            }
 
             liveRows.forEach(row => {
                 const tid = getTidFromRow(row);
@@ -2388,6 +2412,9 @@
                     }
                     if (sDet.limit) {
                         setCell(row, 'LIMIT', sDet.limit);
+                    }
+                    if (sDet.extra) {
+                        Object.keys(sDet.extra).forEach(h => setCell(row, h, sDet.extra[h]));
                     }
                     if (sDet.profileDone) {
                         setCell(row, PROFILE_HEADER, 'Done');
@@ -2441,6 +2468,7 @@
             }
 
             rolloutPreviewRows = [];
+            rolloutNewColumns = [];
             rolloutUnmatchedInfo = [];
             renderRolloutUnmatched();
             lastSheetTotalRows = 0;
@@ -2534,7 +2562,7 @@
             showToast(`Exported ${bankMatchedRows.length} matched rows (${fileName})`);
         }
 
-        function mergeHeadersFromRows(rows) {
+        function mergeHeadersFromRows(rows, positional = false) {
             if (!rows || rows.length === 0) return;
             rows.forEach(r => {
                 Object.keys(r).forEach(k => {
@@ -2543,13 +2571,66 @@
                         delete r[k];
                     }
                 });
+                let prevIdx = -1;
                 Object.keys(r).forEach(k => {
                     const clean = k.trim();
-                    if (clean && !activeHeaders.some(h => sameHeader(h, clean))) {
+                    if (!clean) return;
+                    const existingIdx = activeHeaders.findIndex(h => sameHeader(h, clean));
+                    if (existingIdx >= 0) {
+                        prevIdx = existingIdx;
+                    } else if (positional && prevIdx >= 0) {
+                        // new column coming from the Google Sheet: keep it where the Sheet has it (e.g. next to LIMIT)
+                        activeHeaders.splice(prevIdx + 1, 0, k);
+                        prevIdx = prevIdx + 1;
+                    } else {
                         activeHeaders.push(k);
                     }
                 });
             });
+        }
+
+        // New columns found in a rollout Excel are placed right after LIMIT
+        function insertColumnsAfterLimit(headers, newCols) {
+            const out = headers.slice();
+            let at = out.findIndex(h => sameHeader(h, 'LIMIT'));
+            at = at >= 0 ? at + 1 : out.length;
+            (newCols || []).forEach(c => {
+                if (out.some(h => sameHeader(h, c))) return;
+                out.splice(at, 0, c);
+                at++;
+            });
+            return out;
+        }
+
+        // Columns in the rollout Excel that are not Live columns and are not used for the rollout itself (status, Month 3-36 ...)
+        const ROLLOUT_IGNORED_HEADER_KEYS = new Set([
+            'STATUS', 'STATUSDONEREMARKS', 'REMARKS', 'TERMINALID', 'VERSION', 'ENGINEER', 'DATE', 'FEATURE',
+            'SPECIALFUNCTIONALITY', 'DONE', 'SL', 'SLNO', 'SNO', 'SN', 'SRNO', 'NO'
+        ]);
+        let rolloutNewColumns = [];
+
+        function detectNewExcelColumns(rRows) {
+            const found = [];
+            (rRows || []).forEach(rr => {
+                Object.keys(rr).forEach(k => {
+                    const clean = k.trim();
+                    if (!clean) return;
+                    const key = hdrKey(k);
+                    if (!key || /^MONTH\d+$/.test(key) || ROLLOUT_IGNORED_HEADER_KEYS.has(key)) return;
+                    if (activeHeaders.some(h => sameHeader(h, clean))) return;
+                    if (!found.some(h => sameHeader(h, clean))) found.push(clean);
+                });
+            });
+            return found;
+        }
+
+        function extractExtraValues(rr, headers) {
+            const obj = {};
+            (headers || []).forEach(h => {
+                const v = getCell(rr, h).trim();
+                if (v) obj[h] = v;
+            });
+            return obj;
         }
 
         function detectRowType(row) {
