@@ -2905,6 +2905,8 @@
             const engVal = document.getElementById('engineerSelect').value.trim().toLowerCase();
 
             const searchCitySet = new Set();
+            const colFilterList = buildActiveColumnFilters();
+            preColumnRows = [];
 
             filteredRows = source.filter(r => {
                 if (selectedVersion !== 'ALL') {
@@ -2929,10 +2931,12 @@
                     }
                 }
 
+                const passCol = colFilterList.length === 0 || rowMatchesColumnFilters(r, colFilterList);
                 const rowCity = getCell(r, 'CITY');
-                if (rowCity) searchCitySet.add(rowCity);
+                if (rowCity && passCol) searchCitySet.add(rowCity);
                 if (selectedCities.size > 0 && !selectedCities.has(rowCity)) return false;
-                return true;
+                preColumnRows.push(r);   // passes everything except the column filters
+                return passCol;
             });
 
             // City dropdown shows only the cities of the searched TID(s)
@@ -2948,15 +2952,175 @@
             renderTable();
         }
 
+        // Column filters: click the funnel in a column title (SL., PURPOSE, CITY ...), tick the values you need.
+        // Several columns can be filtered together. Export / Export City use the filtered rows.
+        let columnFilters = {};          // header -> array of ticked values ('' = blank)
+        let preColumnRows = [];          // rows that pass everything except the column filters
+        let colPanelState = null;        // { h, values: [...], counts: Map, shown: [...] }
+
+        function buildActiveColumnFilters() {
+            const list = [];
+            Object.keys(columnFilters).forEach(h => {
+                const arr = columnFilters[h];
+                if (!Array.isArray(arr) || arr.length === 0 || !activeHeaders.includes(h)) return;
+                list.push({ h, set: new Set(arr) });
+            });
+            return list;
+        }
+
+        function rowMatchesColumnFilters(r, list) {
+            for (const f of list) {
+                if (!f.set.has(getCell(r, f.h))) return false;
+            }
+            return true;
+        }
+
+        function clearColumnFilters() {
+            columnFilters = {};
+            closeColumnFilterPanel();
+            renderHeader();
+            applyFilters();
+        }
+
         function renderHeader() {
             const thead = document.getElementById('tableHead');
+            const active = buildActiveColumnFilters();
+            const activeNames = new Set(active.map(f => f.h));
             thead.innerHTML = `
                 <tr>
-                    <th class="py-3 px-3 whitespace-nowrap bg-surface">ACTION</th>
-                    ${activeHeaders.map(h => `<th class="py-3 px-3 whitespace-nowrap bg-surface">${h.trim()}</th>`).join('')}
+                    <th class="py-3 px-3 whitespace-nowrap bg-surface">
+                        ACTION
+                        ${active.length > 0 ? `<button onclick="clearColumnFilters()" title="Clear all column filters"
+                            class="ml-1 text-rose-300 border border-rose-400/40 rounded px-1.5 py-0.5 text-[10px] font-semibold normal-case tracking-normal">
+                            <i class="fa-solid fa-filter-circle-xmark"></i> Clear</button>` : ''}
+                    </th>
+                    ${activeHeaders.map((h, i) => {
+                        const on = activeNames.has(h);
+                        const cnt = on ? columnFilters[h].length : 0;
+                        return `<th class="py-3 px-3 whitespace-nowrap bg-surface">
+                            ${h.trim()}
+                            <button onclick="openColumnFilterPanel(event, ${i})" title="Filter ${escHtml(h.trim())}"
+                                class="ml-1 px-1.5 py-0.5 rounded border text-[10px] normal-case tracking-normal ${on ? 'text-teal-200 border-teal-300/60 bg-teal-400/15' : 'text-slate-400 border-line hover:text-amber-200'}">
+                                <i class="fa-solid fa-filter"></i>${on ? ' ' + cnt : ''}
+                            </button>
+                        </th>`;
+                    }).join('')}
                 </tr>
             `;
         }
+
+        function closeColumnFilterPanel() {
+            const el = document.getElementById('colFilterPanel');
+            if (el) el.remove();
+            colPanelState = null;
+        }
+
+        function openColumnFilterPanel(ev, colIdx) {
+            ev.stopPropagation();
+            const h = activeHeaders[colIdx];
+            if (h === undefined) return;
+            if (colPanelState && colPanelState.h === h) { closeColumnFilterPanel(); return; }
+            closeColumnFilterPanel();
+
+            // values come from the rows that pass every other filter (so the list matches what you are looking at)
+            const others = buildActiveColumnFilters().filter(f => f.h !== h);
+            const counts = new Map();
+            preColumnRows.forEach(r => {
+                if (others.length > 0 && !rowMatchesColumnFilters(r, others)) return;
+                const v = getCell(r, h);
+                counts.set(v, (counts.get(v) || 0) + 1);
+            });
+            // keep already ticked values visible even if they are not in the current rows
+            (columnFilters[h] || []).forEach(v => { if (!counts.has(v)) counts.set(v, 0); });
+            const values = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+            colPanelState = { h, values, counts, shown: values };
+
+            const panel = document.createElement('div');
+            panel.id = 'colFilterPanel';
+            panel.style.cssText = 'position:fixed;z-index:99998;width:270px;max-width:calc(100vw - 16px);background:#0c1220;border:1px solid #2dd4bf;border-radius:12px;box-shadow:0 12px 34px rgba(0,0,0,.6);color:#e6edf7;font-size:12px;text-transform:none;letter-spacing:normal;font-weight:400;';
+            panel.innerHTML = `
+                <div style="padding:10px 10px 6px;">
+                    <div style="font-weight:700;color:#5eead4;margin-bottom:6px;">${escHtml(h.trim())}</div>
+                    <input id="colFilterSearch" type="text" placeholder="Search values..."
+                        style="width:100%;background:#080e1c;border:1px solid #2a3a5a;border-radius:8px;padding:6px 8px;color:#e6edf7;outline:none;">
+                    <div style="display:flex;gap:8px;margin-top:6px;">
+                        <button id="colFilterAll" style="color:#fde68a;border:1px solid #2a3a5a;border-radius:6px;padding:3px 8px;">Select all shown</button>
+                        <button id="colFilterNone" style="color:#fda4af;border:1px solid #2a3a5a;border-radius:6px;padding:3px 8px;">Clear</button>
+                        <button id="colFilterClose" style="margin-left:auto;color:#94a3b8;border:1px solid #2a3a5a;border-radius:6px;padding:3px 8px;">Close</button>
+                    </div>
+                </div>
+                <div id="colFilterList" style="max-height:300px;overflow:auto;padding:2px 10px 10px;"></div>`;
+            document.body.appendChild(panel);
+
+            // place under the button, inside the screen
+            const rect = ev.currentTarget.getBoundingClientRect();
+            let left = Math.min(rect.left, window.innerWidth - 278);
+            left = Math.max(8, left);
+            let top = rect.bottom + 6;
+            const maxTop = window.innerHeight - 200;
+            if (top > maxTop) top = Math.max(8, maxTop);
+            panel.style.left = left + 'px';
+            panel.style.top = top + 'px';
+
+            const renderList = () => {
+                const q = document.getElementById('colFilterSearch').value.trim().toLowerCase();
+                const ticked = new Set(columnFilters[h] || []);
+                const shown = colPanelState.values.filter(v => (v === '' ? '(blank)' : v).toLowerCase().includes(q));
+                colPanelState.shown = shown;
+                const LIMIT = 400;
+                const list = document.getElementById('colFilterList');
+                list.innerHTML = shown.slice(0, LIMIT).map(v => {
+                    const idx = colPanelState.values.indexOf(v);
+                    const c = colPanelState.counts.get(v) || 0;
+                    return `<label style="display:flex;align-items:center;gap:8px;padding:4px 0;cursor:pointer;">
+                        <input type="checkbox" data-vi="${idx}" ${ticked.has(v) ? 'checked' : ''}>
+                        <span style="flex:1;word-break:break-word;">${v === '' ? '<i style="color:#94a3b8">(blank)</i>' : escHtml(v)}</span>
+                        <span style="color:#7f92b5;">${c}</span>
+                    </label>`;
+                }).join('') + (shown.length > LIMIT ? `<div style="color:#94a3b8;padding:6px 0;">Showing first ${LIMIT} of ${shown.length}. Use search to narrow down.</div>` : '')
+                  + (shown.length === 0 ? '<div style="color:#94a3b8;padding:6px 0;">No values</div>' : '');
+            };
+            renderList();
+
+            let applyTimer = null;
+            const applyNow = () => {
+                clearTimeout(applyTimer);
+                applyTimer = setTimeout(() => {
+                    applyFilters();
+                    renderHeader();
+                }, 120);
+            };
+
+            panel.addEventListener('click', e => e.stopPropagation());
+            document.getElementById('colFilterSearch').addEventListener('input', renderList);
+            document.getElementById('colFilterList').addEventListener('change', e => {
+                const cb = e.target;
+                if (!cb || cb.type !== 'checkbox') return;
+                const v = colPanelState.values[Number(cb.dataset.vi)];
+                const cur = new Set(columnFilters[h] || []);
+                if (cb.checked) cur.add(v); else cur.delete(v);
+                if (cur.size === 0) delete columnFilters[h]; else columnFilters[h] = Array.from(cur);
+                applyNow();
+            });
+            document.getElementById('colFilterAll').onclick = () => {
+                const cur = new Set(columnFilters[h] || []);
+                colPanelState.shown.forEach(v => cur.add(v));
+                if (cur.size === 0) delete columnFilters[h]; else columnFilters[h] = Array.from(cur);
+                renderList();
+                applyNow();
+            };
+            document.getElementById('colFilterNone').onclick = () => {
+                delete columnFilters[h];
+                renderList();
+                applyNow();
+            };
+            document.getElementById('colFilterClose').onclick = closeColumnFilterPanel;
+            document.getElementById('colFilterSearch').focus();
+        }
+
+        document.addEventListener('click', () => closeColumnFilterPanel());
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') closeColumnFilterPanel(); });
+        window.addEventListener('resize', () => closeColumnFilterPanel());
 
         function renderTable() {
             const tbody = document.getElementById('tableBody');
@@ -3135,7 +3299,7 @@
         // ================= AUTO UPDATE CHECK (GitHub Pages) =================
         // When a new version of index.html is published on GitHub, a popup appears here (website and Android app)
         // and "Update now" loads the newest version. Change APP_BUILD whenever index.html is updated.
-        const APP_BUILD = '2026-11-24-2';
+        const APP_BUILD = '2026-12-10-2';
 
         (function setupUpdateChecker() {
             if (location.protocol !== 'https:' && location.protocol !== 'http:') return;   // not for a local file
