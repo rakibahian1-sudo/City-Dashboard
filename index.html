@@ -1949,9 +1949,17 @@
             box.classList.remove('hidden');
             const newColsNote = document.getElementById('rolloutNewColsNote');
             if (newColsNote) {
-                if (rolloutNewColumns.length > 0) {
+                const matchedCols = rolloutColumnMap.filter(m => !rolloutNewColumns.includes(m.src));
+                if (rolloutNewColumns.length > 0 || matchedCols.length > 0) {
                     newColsNote.classList.remove('hidden');
-                    newColsNote.innerHTML = `<i class="fa-solid fa-table-columns mr-1"></i> New column(s) in Excel: <strong>${rolloutNewColumns.map(escHtml).join(', ')}</strong> - will be added next to LIMIT in LIVE`;
+                    let html = '';
+                    if (matchedCols.length > 0) {
+                        html += `<i class="fa-solid fa-arrow-right-arrow-left mr-1"></i> Excel column data goes into LIVE column: <strong>${matchedCols.map(m => escHtml(m.src === m.dest ? m.dest : m.src + ' → ' + m.dest)).join(', ')}</strong>`;
+                    }
+                    if (rolloutNewColumns.length > 0) {
+                        html += `${html ? '<br>' : ''}<i class="fa-solid fa-table-columns mr-1"></i> New column(s) in Excel: <strong>${rolloutNewColumns.map(escHtml).join(', ')}</strong> - will be added next to LIMIT in LIVE`;
+                    }
+                    newColsNote.innerHTML = html;
                 } else {
                     newColsNote.classList.add('hidden');
                     newColsNote.innerHTML = '';
@@ -2164,6 +2172,7 @@
 
         function clearRolloutPreview() {
             rolloutNewColumns = [];
+            rolloutColumnMap = [];
             rolloutUnmatchedInfo = [];
             renderRolloutUnmatched();
             rolloutPreviewRows = [];
@@ -2200,7 +2209,8 @@
 
             const allBuilt = rRows.map(rr => buildPreviewRowFromExcel(rr, activeEngInitial, activeIsoInitial));
             rolloutNewColumns = detectNewExcelColumns(rRows);
-            allBuilt.forEach((item, i) => { item.extra = extractExtraValues(rRows[i], rolloutNewColumns); });
+            rolloutColumnMap = buildRolloutColumnMap(rRows, rolloutNewColumns);
+            allBuilt.forEach((item, i) => { item.extra = extractExtraValues(rRows[i], rolloutColumnMap); });
             const onlyMatchedInLive = allBuilt.filter(item => item.tid && item.matched);
 
             // Excel TIDs that are not in LIVE: tell where they are (WITHDRAWN or not)
@@ -2347,10 +2357,11 @@
                 const wb = readWorkbookFromBuffer(buf);
                 const rRows = parseSheetRows(wb);
                 rolloutNewColumns = detectNewExcelColumns(rRows);
+                rolloutColumnMap = buildRolloutColumnMap(rRows, rolloutNewColumns);
                 rRows.forEach(rr => {
                     const pr = buildPreviewRowFromExcel(rr, defaultEng, defaultDateIso);
                     if (!pr.tid || !pr.matched) return;
-                    pr.extra = extractExtraValues(rr, rolloutNewColumns);
+                    pr.extra = extractExtraValues(rr, rolloutColumnMap);
                     tidDetailsMap.set(pr.tid, pr);
                 });
             } else {
@@ -2469,6 +2480,7 @@
 
             rolloutPreviewRows = [];
             rolloutNewColumns = [];
+            rolloutColumnMap = [];
             rolloutUnmatchedInfo = [];
             renderRolloutUnmatched();
             lastSheetTotalRows = 0;
@@ -2609,26 +2621,71 @@
         ]);
         let rolloutNewColumns = [];
 
+        // Finds the Live column an Excel header belongs to (same name, or a short name of an extra Live column,
+        // e.g. Excel "MERCHANT COPY" -> Live "MERCHANT COPY DISABLE")
+        function matchLiveHeader(k) {
+            const clean = String(k).trim();
+            const direct = activeHeaders.find(h => sameHeader(h, clean));
+            if (direct) return direct;
+            const kk = hdrKey(k);
+            if (kk.length < 5) return null;
+            const extras = activeHeaders.filter(h => !MASTER_HEADERS.some(m => sameHeader(m, h)));
+            const hits = extras.filter(h => hdrKey(h).startsWith(kk));
+            return hits.length === 1 ? hits[0] : null;
+        }
+
+        // Live columns that are never overwritten by this (identity columns, or columns with their own rollout rule)
+        const ROLLOUT_PROTECTED_LIVE_KEYS = new Set([
+            'SL', 'TID', 'OLDTID', 'MID', 'OLDMID', 'CONFIGDATE', 'WITHDRAWNREPORT', 'UPDATEDBY',
+            'PURPOSE', 'SPECIALFUNCTIONALITY', 'APPVERSION', 'ROLLOUTDATE', 'ROLLOUTBY', 'NEWOSPROFILE',
+            'QR', 'LIMIT', 'REMARKSIFANY'
+        ]);
+
+        function isRolloutSkippedHeader(k) {
+            const clean = String(k).trim();
+            if (!clean) return true;
+            const key = hdrKey(k);
+            return !key || /^MONTH\d+$/.test(key) || ROLLOUT_IGNORED_HEADER_KEYS.has(key);
+        }
+
         function detectNewExcelColumns(rRows) {
             const found = [];
             (rRows || []).forEach(rr => {
                 Object.keys(rr).forEach(k => {
+                    if (isRolloutSkippedHeader(k)) return;
+                    if (matchLiveHeader(k)) return;
                     const clean = k.trim();
-                    if (!clean) return;
-                    const key = hdrKey(k);
-                    if (!key || /^MONTH\d+$/.test(key) || ROLLOUT_IGNORED_HEADER_KEYS.has(key)) return;
-                    if (activeHeaders.some(h => sameHeader(h, clean))) return;
                     if (!found.some(h => sameHeader(h, clean))) found.push(clean);
                 });
             });
             return found;
         }
 
-        function extractExtraValues(rr, headers) {
+        // src = column name in the Excel, dest = column name in LIVE
+        // (new columns: same name; matching Live columns: their Live name)
+        let rolloutColumnMap = [];
+
+        function buildRolloutColumnMap(rRows, newCols) {
+            const map = (newCols || []).map(h => ({ src: h, dest: h }));
+            (rRows || []).forEach(rr => {
+                Object.keys(rr).forEach(k => {
+                    if (isRolloutSkippedHeader(k)) return;
+                    const dest = matchLiveHeader(k);
+                    if (!dest || ROLLOUT_PROTECTED_LIVE_KEYS.has(hdrKey(dest))) return;
+                    if (map.some(m => m.src === k.trim())) return;
+                    map.push({ src: k.trim(), dest });
+                });
+            });
+            return map;
+        }
+
+        function extractExtraValues(rr, spec) {
             const obj = {};
-            (headers || []).forEach(h => {
-                const v = getCell(rr, h).trim();
-                if (v) obj[h] = v;
+            (spec || []).forEach(item => {
+                const src = typeof item === 'string' ? item : item.src;
+                const dest = typeof item === 'string' ? item : item.dest;
+                const v = getCell(rr, src).trim();
+                if (v) obj[dest] = v;
             });
             return obj;
         }
@@ -3299,7 +3356,7 @@
         // ================= AUTO UPDATE CHECK (GitHub Pages) =================
         // When a new version of index.html is published on GitHub, a popup appears here (website and Android app)
         // and "Update now" loads the newest version. Change APP_BUILD whenever index.html is updated.
-        const APP_BUILD = '2026-12-10-2';
+        const APP_BUILD = '2026-12-10-3';
 
         (function setupUpdateChecker() {
             if (location.protocol !== 'https:' && location.protocol !== 'http:') return;   // not for a local file
