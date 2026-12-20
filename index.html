@@ -1574,7 +1574,9 @@
                     if (Array.isArray(data.withdrawn)) {
                         withdrawnRows = data.withdrawn;
                     }
-                    mergeHeadersFromRows(liveRows.concat(withdrawnRows), true);
+                    // The LIVE tab of the Google Sheet decides which columns exist: a column deleted from the Sheet is gone here too
+                    activeHeaders = [...MASTER_HEADERS];
+                    mergeHeadersFromRows(liveRows.length > 0 ? liveRows : withdrawnRows, true);
                     initialSyncDone = true;
                     const st = data.settings;
                     if (st && Object.keys(st).length > 0) {
@@ -3356,7 +3358,7 @@
         // ================= AUTO UPDATE CHECK (GitHub Pages) =================
         // When a new version of index.html is published on GitHub, a popup appears here (website and Android app)
         // and "Update now" loads the newest version. Change APP_BUILD whenever index.html is updated.
-        const APP_BUILD = '2026-12-10-3';
+        const APP_BUILD = '2026-12-20-1';
 
         (function setupUpdateChecker() {
             if (location.protocol !== 'https:' && location.protocol !== 'http:') return;   // not for a local file
