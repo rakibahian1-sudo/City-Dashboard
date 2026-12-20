@@ -873,8 +873,11 @@
             </div>
             <div id="modalBody" class="p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs"></div>
             <div class="px-5 py-3 bg-surface border-t border-line flex justify-end gap-2">
+                <button id="modalSaveBtn" class="hidden bg-teal-400 text-slate-950 border border-teal-300 px-3.5 py-1.5 rounded-lg text-xs font-bold">Save</button>
+                <button id="modalCancelBtn" class="hidden bg-elevated text-rose-300 border border-rose-400/40 px-3.5 py-1.5 rounded-lg text-xs font-semibold">Cancel</button>
+                <button id="modalEditBtn" class="bg-amber-300/20 text-amber-200 border border-amber-300/40 px-3.5 py-1.5 rounded-lg text-xs font-semibold">Edit</button>
                 <button id="modalCopyBtn" class="bg-teal-400/20 text-teal-200 border border-teal-300/40 px-3.5 py-1.5 rounded-lg text-xs font-semibold">Copy All</button>
-                <button onclick="closeModal('detailModal')" class="bg-elevated text-slate-200 border border-line px-3.5 py-1.5 rounded-lg text-xs font-semibold">Close</button>
+                <button id="modalCloseBtn" onclick="closeModal('detailModal')" class="bg-elevated text-slate-200 border border-line px-3.5 py-1.5 rounded-lg text-xs font-semibold">Close</button>
             </div>
         </div>
     </div>
@@ -3237,8 +3240,19 @@
             copyText(formatRowTabSeparated(row), 'Row copied for sheet paste');
         }
 
-        function openDetailModal(idx) {
-            const row = filteredRows[idx];
+        // Record Details: view, and Edit -> Save (changes the row here and in the Google Sheet)
+        let detailRow = null;
+
+        function setDetailButtons(editing) {
+            document.getElementById('modalSaveBtn').classList.toggle('hidden', !editing);
+            document.getElementById('modalCancelBtn').classList.toggle('hidden', !editing);
+            document.getElementById('modalEditBtn').classList.toggle('hidden', editing);
+            document.getElementById('modalCopyBtn').classList.toggle('hidden', editing);
+            document.getElementById('modalCloseBtn').classList.toggle('hidden', editing);
+        }
+
+        function renderDetailView() {
+            const row = detailRow;
             if (!row) return;
             document.getElementById('modalBody').innerHTML = activeHeaders.map(h => `
                 <div class="bg-elevated border border-line rounded-lg p-2.5">
@@ -3246,9 +3260,62 @@
                     <div class="text-slate-100 mt-0.5 break-words">${escHtml(getCell(row, h) || '-')}</div>
                 </div>
             `).join('');
+            setDetailButtons(false);
+        }
+
+        function renderDetailEdit() {
+            const row = detailRow;
+            if (!row) return;
+            document.getElementById('modalBody').innerHTML = activeHeaders.map((h, i) => `
+                <div class="bg-elevated border border-amber-300/30 rounded-lg p-2.5">
+                    <div class="text-[10px] font-bold uppercase tracking-wider text-amber-200">${escHtml(h.trim())}</div>
+                    <input type="text" data-hi="${i}" value="${escHtml(getCell(row, h))}"
+                        class="mt-1 w-full bg-obsidian/70 border border-line rounded px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-teal-300">
+                </div>
+            `).join('');
+            setDetailButtons(true);
+        }
+
+        function saveDetailEdit() {
+            const row = detailRow;
+            if (!row) return;
+            const changed = [];
+            document.querySelectorAll('#modalBody input[data-hi]').forEach(inp => {
+                const h = activeHeaders[Number(inp.dataset.hi)];
+                if (h === undefined) return;
+                const before = getCell(row, h);
+                const after = inp.value.trim();
+                if (after !== before) {
+                    setCell(row, h, after);
+                    changed.push(h.trim());
+                }
+            });
+            if (changed.length === 0) {
+                showToast('No changes to save');
+                renderDetailView();
+                return;
+            }
+            closeModal('detailModal');
+            detailRow = null;
+            const keepPage = currentPage;
+            refreshAllUI();
+            currentPage = keepPage;   // stay on the same page after saving
+            renderTable();
+            pushUpdatesToGoogleSheet('Record edit');
+            showToast(`Saved ${changed.length} change(s): ${changed.slice(0, 4).join(', ')}${changed.length > 4 ? '...' : ''}`);
+        }
+
+        function openDetailModal(idx) {
+            const row = filteredRows[idx];
+            if (!row) return;
+            detailRow = row;
+            renderDetailView();
             document.getElementById('modalCopyBtn').onclick = () => {
                 copyText(formatRowTabSeparated(row), 'Row copied for sheet paste');
             };
+            document.getElementById('modalEditBtn').onclick = renderDetailEdit;
+            document.getElementById('modalCancelBtn').onclick = renderDetailView;
+            document.getElementById('modalSaveBtn').onclick = saveDetailEdit;
             const m = document.getElementById('detailModal');
             m.classList.remove('hidden');
             m.classList.add('flex');
@@ -3358,7 +3425,7 @@
         // ================= AUTO UPDATE CHECK (GitHub Pages) =================
         // When a new version of index.html is published on GitHub, a popup appears here (website and Android app)
         // and "Update now" loads the newest version. Change APP_BUILD whenever index.html is updated.
-        const APP_BUILD = '2026-12-20-1';
+        const APP_BUILD = '2026-12-20-2';
 
         (function setupUpdateChecker() {
             if (location.protocol !== 'https:' && location.protocol !== 'http:') return;   // not for a local file
